@@ -1156,6 +1156,31 @@ class LatticeController extends ChangeNotifier {
     return MatrixUtils.transformPoint(Matrix4.inverted(matrix), screen);
   }
 
+  /// Document [nodes] overlaid with the active drag session's live
+  /// geometry. Pointer hit tests resolve through this so a press always
+  /// lands on the node as drawn, never on its stale document rect.
+  Map<String, Node> _visualNodes(Map<String, Node> nodes) {
+    final DragState drag = _container.read(latticeDragProvider);
+    if (drag.livePositions.isEmpty && drag.liveSizes.isEmpty) return nodes;
+    return latticeLiveNodes(nodes, drag.livePositions, drag.liveSizes);
+  }
+
+  /// Commits whatever session is still live (a pointer-up lost to focus
+  /// or capture loss, or a canvas teardown, leaves the drag state behind)
+  /// so the next gesture anchors from the document the user sees.
+  void _settleActiveSession() {
+    final DragState drag = _container.read(latticeDragProvider);
+    if (!drag.isActive) return;
+    if (_resizeNodeId != null) {
+      endResize();
+    } else if (drag.ids.isNotEmpty) {
+      endNodeDrag();
+    } else {
+      // Marquee / connect sessions carry no committed geometry.
+      _container.read(latticeDragProvider.notifier).set(const DragState.idle());
+    }
+  }
+
   /// Hit-tests [screenPosition] against selectable nodes first, then
   /// selectable edges (within a zoom-adjusted tolerance). Nodes win
   /// because they paint above edges. Selects exactly the hit element;
@@ -1172,7 +1197,7 @@ class LatticeController extends ChangeNotifier {
   @internal
   void tapAtScreen(Offset screenPosition, {bool additive = false}) {
     final Document document = _container.read(latticeDocumentProvider);
-    final Map<String, Node> nodes = document.nodes;
+    final Map<String, Node> nodes = _visualNodes(document.nodes);
     _hitIndex.sync(nodes, defaultOrigin: Offset.zero);
     final Offset flow = screenToFlow(screenPosition);
     final String? node = _hitNodeAt(nodes, flow, selectableOnly: true);
@@ -1220,9 +1245,9 @@ class LatticeController extends ChangeNotifier {
     bool draggableOnly = false,
     bool hoverableOnly = false,
   }) {
-    final Map<String, Node> nodes = _container
-        .read(latticeDocumentProvider)
-        .nodes;
+    final Map<String, Node> nodes = _visualNodes(
+      _container.read(latticeDocumentProvider).nodes,
+    );
     if (nodes.isEmpty) return null;
     _hitIndex.sync(nodes, defaultOrigin: Offset.zero);
     return _hitNodeAt(
@@ -1244,9 +1269,9 @@ class LatticeController extends ChangeNotifier {
   /// visible but inert, so presses fall through to selection).
   @internal
   Endpoint? handleAtScreen(Offset screen) {
-    final Map<String, Node> nodes = _container
-        .read(latticeDocumentProvider)
-        .nodes;
+    final Map<String, Node> nodes = _visualNodes(
+      _container.read(latticeDocumentProvider).nodes,
+    );
     if (nodes.isEmpty) return null;
     final Offset flow = screenToFlow(screen);
     Endpoint? best;
@@ -1317,7 +1342,7 @@ class LatticeController extends ChangeNotifier {
     if (document.edges.isEmpty) return null;
     return _hitEdgeAt(
       document,
-      document.nodes,
+      _visualNodes(document.nodes),
       screenToFlow(screen),
       honorSelectable: false,
     );
@@ -1331,9 +1356,9 @@ class LatticeController extends ChangeNotifier {
   /// are `locked`. Router use only.
   @internal
   Endpoint? handleAtScreenForNode(String nodeId, Offset screen) {
-    final Map<String, Node> nodes = _container
-        .read(latticeDocumentProvider)
-        .nodes;
+    final Map<String, Node> nodes = _visualNodes(
+      _container.read(latticeDocumentProvider).nodes,
+    );
     final Node? node = nodes[nodeId];
     if (node == null ||
         node.hidden == true ||
@@ -1452,21 +1477,26 @@ class LatticeController extends ChangeNotifier {
   /// nested under another dragged node are excluded — their absolute
   /// position already follows the ancestor). Otherwise [id] is selected
   /// first when selectable (tap-then-drag in one gesture). Unknown,
-  /// hidden, or `draggable: false` ids are a no-op. Selection/drag state
-  /// only: never notifies controller listeners.
+  /// hidden, or `draggable: false` ids are a no-op. An orphaned session
+  /// is committed first (that commit may notify); starting the drag
+  /// itself never notifies controller listeners.
   void beginNodeDrag(String id) {
     if (!gesturesEnabled) return;
+    // Validate before settling: an unknown or inert id is a full no-op
+    // and must not disturb an active session.
+    final Node? candidate = _container.read(latticeDocumentProvider).nodes[id];
+    if (candidate == null ||
+        candidate.hidden == true ||
+        candidate.draggable == false ||
+        candidate.locked == true) {
+      return;
+    }
+    _settleActiveSession();
     final Map<String, Node> nodes = _container
         .read(latticeDocumentProvider)
         .nodes;
     _hitIndex.sync(nodes, defaultOrigin: Offset.zero);
-    final Node? node = nodes[id];
-    if (node == null ||
-        node.hidden == true ||
-        node.draggable == false ||
-        node.locked == true) {
-      return;
-    }
+    final Node node = nodes[id]!;
     final Selection selection = _container.read(latticeSelectionProvider);
     if (!selection.nodes.contains(id)) {
       if (node.selectable != false) select(<String>{id});
@@ -1552,7 +1582,14 @@ class LatticeController extends ChangeNotifier {
               defaultOrigin: Offset.zero,
             );
     }
-    final Map<String, Size> liveSizes = Map<String, Size>.of(drag.liveSizes);
+    // Ancestor growth is recomputed from the document every update: a
+    // frame whose drag no longer overflows an expanded ancestor reverts
+    // that ancestor's live position and size together, and a release
+    // never commits growth the return trip already undid. A resize
+    // session's seeded sizes are not drag growth, so they carry over.
+    final Map<String, Size> liveSizes = _resizeNodeId == null
+        ? <String, Size>{}
+        : Map<String, Size>.of(drag.liveSizes);
     _applyParentExpansions(nodes, live, liveSizes);
     _container
         .read(latticeDragProvider.notifier)
@@ -1688,16 +1725,21 @@ class LatticeController extends ChangeNotifier {
   /// both the live position and the live size. Requires the node to
   /// exist, be resizable (`resizable ?? false` — default off), and not
   /// be locked; otherwise a silent no-op (no drag state, no history, no
-  /// notify). Session-only: never notifies controller listeners.
+  /// notify). An orphaned session is committed first (that commit may
+  /// notify); starting the resize itself never notifies.
   void beginResize(String id, ResizeHandle handle) {
     if (!gesturesEnabled) return;
-    final Node? node = _container.read(latticeDocumentProvider).nodes[id];
-    if (node == null ||
-        node.hidden == true ||
-        node.resizable != true ||
-        node.locked == true) {
+    // Validate before settling: an invalid id must not disturb an
+    // active session.
+    final Node? candidate = _container.read(latticeDocumentProvider).nodes[id];
+    if (candidate == null ||
+        candidate.hidden == true ||
+        candidate.resizable != true ||
+        candidate.locked == true) {
       return;
     }
+    _settleActiveSession();
+    final Node node = _container.read(latticeDocumentProvider).nodes[id]!;
     _resizeNodeId = id;
     _resizeHandle = handle;
     _resizeStartSize = node.size;
@@ -1930,18 +1972,22 @@ class LatticeController extends ChangeNotifier {
 
   /// Starts a connect session from [from], seeding `liveEnd` at the
   /// handle's flow center ([_handleFlowCenter]). Session-only: no
-  /// document replace, no history, no controller notification.
+  /// document replace, no history, no controller notification. An
+  /// orphaned session is committed first (that commit may notify).
   void beginConnect(Endpoint from) {
     if (!gesturesEnabled) return;
-    final Node? node = _container
+    // Validate before settling: an invalid endpoint must not disturb an
+    // active session.
+    final Node? candidate = _container
         .read(latticeDocumentProvider)
         .nodes[from.nodeId];
-    if (node == null ||
-        node.hidden == true ||
-        node.connectable == false ||
-        node.locked == true) {
+    if (candidate == null ||
+        candidate.hidden == true ||
+        candidate.connectable == false ||
+        candidate.locked == true) {
       return;
     }
+    _settleActiveSession();
     _container
         .read(latticeDragProvider.notifier)
         .set(DragState.connect(from: from, liveEnd: _handleFlowCenter(from)));
@@ -2189,6 +2235,7 @@ class LatticeController extends ChangeNotifier {
   /// in flow coordinates.
   void beginMarquee(Offset screenPosition) {
     if (!gesturesEnabled) return;
+    _settleActiveSession();
     _marqueeAnchor = screenToFlow(screenPosition);
     _container
         .read(latticeDragProvider.notifier)

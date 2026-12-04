@@ -666,11 +666,13 @@ class _GestureRouterBodyState extends ConsumerState<_GestureRouterBody>
     if (frames <= 0) return;
     final Offset movement = _autoPanVelocity(pointer, pane.size) * frames;
     if (movement == Offset.zero) return;
-    _controller.container.read(latticeCameraProvider.notifier).panBy(movement);
+    final Offset pan = _nodeDragging ? _constrainAutoPan(movement) : movement;
+    if (pan == Offset.zero) return;
+    _controller.container.read(latticeCameraProvider.notifier).panBy(pan);
     if (_nodeDragging) {
       // Camera shift and node shift cancel on screen, so the dragged
       // node stays under the cursor while the viewport reveals space.
-      _controller.updateNodeDrag(-movement);
+      _controller.updateNodeDrag(-pan);
     } else if (_marquee) {
       _controller.updateMarquee(pointer);
     } else if (_connecting) {
@@ -705,6 +707,72 @@ class _GestureRouterBodyState extends ConsumerState<_GestureRouterBody>
       return -(value - max).abs().clamp(1.0, edge) / edge;
     }
     return 0.0;
+  }
+
+  /// Drops pan axes on which no dragged node can follow the camera.
+  ///
+  /// A node pinned at its allowed extent cannot move in the pan direction;
+  /// panning anyway would slide the canvas — and the pinned node — out
+  /// from under the stationary pointer. Mirrors React Flow's
+  /// `constrainAutoPan`; nodes without an extent are unbounded and always
+  /// allow panning.
+  Offset _constrainAutoPan(Offset movement) {
+    final DragState drag = _controller.container.read(latticeDragProvider);
+    final Map<String, Node> nodes = _controller.container
+        .read(latticeDocumentProvider)
+        .nodes;
+    var dx = movement.dx;
+    var dy = movement.dy;
+    if (dx != 0 &&
+        !_anyDraggedNodeCanMove(
+          drag,
+          nodes,
+          horizontal: true,
+          increase: dx < 0,
+        )) {
+      dx = 0;
+    }
+    if (dy != 0 &&
+        !_anyDraggedNodeCanMove(
+          drag,
+          nodes,
+          horizontal: false,
+          increase: dy < 0,
+        )) {
+      dy = 0;
+    }
+    return Offset(dx, dy);
+  }
+
+  /// Whether any dragged node can still move along one axis. [increase]
+  /// is the flow-coordinate direction the compensating drag shift (a
+  /// negative pan) would produce.
+  bool _anyDraggedNodeCanMove(
+    DragState drag,
+    Map<String, Node> nodes, {
+    required bool horizontal,
+    required bool increase,
+  }) {
+    for (final String id in drag.ids) {
+      final Node? node = nodes[id];
+      final Offset? live = drag.livePositions[id];
+      if (node == null || live == null) continue;
+      final Rect? allowed = latticeAllowedExtentRect(nodes, node);
+      if (allowed == null) return true;
+      final Offset origin = node.origin ?? Offset.zero;
+      final double topLeft = horizontal
+          ? live.dx - origin.dx * node.size.width
+          : live.dy - origin.dy * node.size.height;
+      final double bound = horizontal
+          ? increase
+                ? allowed.right - node.size.width
+                : allowed.left
+          : increase
+          ? allowed.bottom - node.size.height
+          : allowed.top;
+      if (increase ? topLeft < bound : topLeft > bound) return true;
+    }
+    return false;
   }
 
   static const double _frameDuration = Duration.microsecondsPerSecond / 60.0;

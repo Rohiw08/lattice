@@ -21,6 +21,31 @@ LatticeController _controller({
   );
 }
 
+/// Group at (500,0) with a `ParentExtent` child at its right edge: the
+/// child's allowed area reaches the pane's right band, so dragging it
+/// into the corner pins it before the ticker pans.
+LatticeController _clampedController({double groupHeight = 600}) {
+  return LatticeController(
+    initialNodes: <Node>[
+      Node(
+        id: 'group',
+        type: 'default',
+        position: const Offset(500, 0),
+        size: Size(300, groupHeight),
+        zIndex: -1,
+      ),
+      Node(
+        id: 'kid',
+        type: 'default',
+        position: const Offset(200, 10),
+        size: const Size(80, 40),
+        parentId: 'group',
+        extent: const ParentExtent(),
+      ),
+    ],
+  );
+}
+
 /// Node 'a' with a source handle at screen (180,141); no target handles.
 List<Node> _connectNodes() {
   return const <Node>[
@@ -122,6 +147,57 @@ void main() {
         offsetMoreOrLessEquals(const Offset(775, 100), epsilon: 1e-4),
       );
 
+      await _flushSettle(tester);
+    });
+
+    testWidgets('pinned drag holds the camera still', (tester) async {
+      final controller = _clampedController();
+      addTearDown(controller.dispose);
+      await _pumpCanvas(tester, controller);
+
+      final gesture = await tester.startGesture(const Offset(740, 30));
+      await gesture.moveTo(const Offset(780, 590));
+      await _panFrames(tester);
+
+      // Both axes are pinned at the parent's corner, so the corner band
+      // must not pan: the node would only slide out from under the
+      // cursor instead of following it.
+      expect(_cameraTranslation(controller), Offset.zero);
+      final DragState drag = controller.container.read(latticeDragProvider);
+      expect(drag.isActive, isTrue);
+      expect(
+        drag.livePositions['kid'],
+        offsetMoreOrLessEquals(const Offset(220, 560), epsilon: 1e-4),
+      );
+
+      await gesture.up();
+      await tester.pump(const Duration(milliseconds: 100));
+      await _flushSettle(tester);
+    });
+
+    testWidgets('a free axis keeps panning while the pinned axis holds', (
+      tester,
+    ) async {
+      final controller = _clampedController(groupHeight: 800);
+      addTearDown(controller.dispose);
+      await _pumpCanvas(tester, controller);
+
+      final gesture = await tester.startGesture(const Offset(740, 30));
+      await gesture.moveTo(const Offset(780, 570));
+      await _panFrames(tester);
+
+      // x is pinned at the parent's right edge (no pan); y has headroom
+      // in the taller parent, so six 60fps frames at 10px band depth
+      // move the camera -3.75px each.
+      final translation = _cameraTranslation(controller);
+      expect(translation.dx, closeTo(0.0, 1e-6));
+      expect(translation.dy, closeTo(-22.5, 1e-6));
+      final DragState drag = controller.container.read(latticeDragProvider);
+      expect(drag.livePositions['kid']!.dx, closeTo(220.0, 1e-4));
+      expect(drag.livePositions['kid']!.dy, closeTo(572.5, 1e-4));
+
+      await gesture.up();
+      await tester.pump(const Duration(milliseconds: 100));
       await _flushSettle(tester);
     });
 
