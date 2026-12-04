@@ -1,0 +1,31 @@
+name: lattice
+description: A powerful and customizable node-based canvas editor library for Flutter.
+version: 0.6.0
+repository: https://github.com/Rohiw08/lattice
+homepage: https://github.com/Rohiw08/lattice
+issue_tracker: https://github.com/Rohiw08/lattice/issues
+documentation: https://github.com/Rohiw08/lattice/blob/main/README.md
+
+environment:
+  sdk: ^3.10.0
+  flutter: ">=3.35.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^3.1.0
+  riverpod: ^3.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  fake_async: ^1.3.3
+
+topics:
+  - flutter
+  - canvas
+  - nodes
+  - flow
+  - diagram
+

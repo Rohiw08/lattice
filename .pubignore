@@ -1,0 +1,9 @@
+# Local and private material excluded from pub.dev tarballs.
+.*/
+build/
+coverage/
+docs/
+benchmark/
+test/features/
+*.log
+pubspec.lock

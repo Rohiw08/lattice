@@ -1,0 +1,35 @@
+name: Feature request
+description: Propose a new capability or behavior.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do that lattice makes hard today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The behavior or API you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+  - type: dropdown
+    id: api-impact
+    attributes:
+      label: Public API impact
+      description: The public barrel (lib/lattice.dart) is frozen; API additions ship in their own release.
+      options:
+        - No public API change
+        - Adds to the public API
+        - Changes existing public API
+    validations:
+      required: true
